@@ -8,6 +8,7 @@ import math
 import tempfile
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -41,6 +42,8 @@ from .domain import (
     ScheduleError,
     Task,
     TaskFilter,
+    bottom_up_order,
+    children_index,
     new_id,
     status_for_progress,
 )
@@ -81,6 +84,21 @@ def parse_number(value: str) -> float:
     if not math.isfinite(number):
         raise ScheduleError("Нужно конечное число.")
     return number
+
+
+@dataclass
+class _RowIndex:
+    """Project-wide lookups reused for every row built in one refresh."""
+
+    children: dict[str, list[Task]]
+    spans: dict[str, tuple[datetime, datetime]]
+    effort: dict[str, float]
+    cost: dict[str, float]
+    weight: dict[str, int]
+    progress: dict[str, float]
+    closed: dict[str, bool]
+    leaf_count: dict[str, int]
+    locked: set[str]
 
 
 class TaskRows(QAbstractListModel):
@@ -447,10 +465,12 @@ class Controller(QObject):
             "Удаление базового плана", lambda p: p.remove_baseline(baseline_id)
         )
 
-    def timeline_limits(self) -> tuple[date, date]:
-        spans = [self.project.span(key) for key in self.project.tasks]
-        first = min((a.date() for a, _b in spans), default=local_today())
-        last = max((b.date() for _a, b in spans), default=first)
+    def timeline_limits(
+        self, spans: dict[str, tuple[datetime, datetime]] | None = None
+    ) -> tuple[date, date]:
+        spans = self.project.spans() if spans is None else spans
+        first = min((a.date() for a, _b in spans.values()), default=local_today())
+        last = max((b.date() for _a, b in spans.values()), default=first)
         self._baseline_range_warning = False
         baseline = self.project.baselines.get(self.project.active_baseline)
         if baseline is not None:
@@ -482,7 +502,8 @@ class Controller(QObject):
                 self._critical = analyze(project)
             except AnalysisError as error:
                 self._critical_error = str(error)
-        first, last = self.timeline_limits()
+        spans = project.spans()
+        first, last = self.timeline_limits(spans)
         if (
             first < self._origin
             or self._baseline_range_id != project.active_baseline
@@ -517,7 +538,7 @@ class Controller(QObject):
                     self._filter == "overdue"
                     and task.progress < 100
                     and (
-                        project.span(task.id)[1].date() < local_today()
+                        spans[task.id][1].date() < local_today()
                         or task.deadline is not None
                         and task.deadline < local_today()
                     )
@@ -533,10 +554,11 @@ class Controller(QObject):
                 parent = project.tasks[parent].parent
         active_filter = self.filterActive
         records = []
+        index = self._row_index(spans)
         leaves = [t for t in project.tasks.values() if t.kind != "group"]
         if leaves:
-            start = min(project.span(t.id)[0] for t in leaves)
-            end = max(project.span(t.id)[1] for t in leaves)
+            start = min(spans[t.id][0] for t in leaves)
+            end = max(spans[t.id][1] for t in leaves)
             records.append(
                 {
                     "taskId": "__total__",
@@ -551,11 +573,11 @@ class Controller(QObject):
             )
 
         def visit(parent: str, level: int, prefix: str) -> None:
-            for number, task in enumerate(project.children(parent), 1):
+            for number, task in enumerate(index.children.get(parent, ()), 1):
                 outline = f"{prefix}.{number}" if prefix else str(number)
                 if task.id not in included:
                     continue
-                record = self.record(task.id)
+                record = self.record(task.id, index)
                 record.update(
                     level=level,
                     outline=outline,
@@ -586,33 +608,106 @@ class Controller(QObject):
         self.selectionChanged.emit()
         self.bulkChanged.emit()
 
-    def record(self, task_id: str) -> dict:
-        task = self.project.tasks[task_id]
-        start, end = self.project.span(task_id)
-        leaves = self.project.leaves(task_id)
+    def _row_index(
+        self, spans: dict[str, tuple[datetime, datetime]] | None = None
+    ) -> _RowIndex:
+        """Fold hierarchy, spans, leaf totals and move locks once for all rows."""
+        project = self.project
+        children = children_index(project.tasks)
+        if spans is None:
+            spans = project.spans(children)
+        effort: dict[str, float] = {}
+        cost: dict[str, float] = {}
+        weight: dict[str, int] = {}
+        progress: dict[str, float] = {}
+        closed: dict[str, bool] = {}
+        leaf_count: dict[str, int] = {}
+        for task_id in bottom_up_order(project.tasks):
+            task = project.tasks[task_id]
+            kids = children.get(task_id)
+            if kids:
+                effort[task_id] = sum(effort[kid.id] for kid in kids)
+                cost[task_id] = sum(cost[kid.id] for kid in kids)
+                weight[task_id] = sum(weight[kid.id] for kid in kids)
+                progress[task_id] = sum(progress[kid.id] for kid in kids)
+                closed[task_id] = all(closed[kid.id] for kid in kids)
+                leaf_count[task_id] = sum(leaf_count[kid.id] for kid in kids)
+            elif task.kind == "group":
+                effort[task_id] = cost[task_id] = weight[task_id] = progress[task_id] = 0
+                closed[task_id] = True
+                leaf_count[task_id] = 0
+            else:
+                effort[task_id] = task.effort
+                cost[task_id] = task.cost
+                weight[task_id] = task.duration
+                progress[task_id] = task.progress * task.duration
+                closed[task_id] = task.status == "closed"
+                leaf_count[task_id] = 1
+        return _RowIndex(
+            children,
+            spans,
+            effort,
+            cost,
+            weight,
+            progress,
+            closed,
+            leaf_count,
+            self._locked_tasks(children, project.member_map(children)),
+        )
+
+    def _locked_tasks(
+        self, children: dict[str, list[Task]], members: dict[str, set[str]]
+    ) -> set[str]:
+        """Rows whose move a dependency forbids: the inverse of ``Project.can_move``."""
+        project = self.project
+        blocked: set[str] = set()
+        if not project.dependencies:
+            return blocked
+        subtree: dict[str, set[str]] = {}
+        for task_id in bottom_up_order(project.tasks):
+            kids = children.get(task_id)
+            subtree[task_id] = (
+                {task_id}.union(*(subtree[kid.id] for kid in kids))
+                if kids
+                else {task_id}
+            )
+        for link in project.dependencies:
+            source = members[link.source]
+            blocked.update(subtree[link.target] - {link.target})
+            if source <= members[link.target]:
+                continue
+            blocked.add(link.target)
+            parent = project.tasks[link.target].parent
+            while parent:
+                if not source <= members[parent]:
+                    blocked.add(parent)
+                parent = project.tasks[parent].parent
+        return blocked
+
+    def record(self, task_id: str, index: _RowIndex | None = None) -> dict:
+        project = self.project
+        index = index if index is not None else self._row_index()
+        task = project.tasks[task_id]
+        start, end = index.spans[task_id]
         summary = task.kind == "group"
-        duration = (
-            self.project.calendar.between(start, end) if summary else task.duration
-        )
-        effort = sum(t.effort for t in leaves) if summary else task.effort
-        cost = sum(t.cost for t in leaves) if summary else task.cost
-        weight = sum(t.duration for t in leaves)
+        duration = project.calendar.between(start, end) if summary else task.duration
+        weight = index.weight[task_id]
+        effort = index.effort[task_id]
+        cost = index.cost[task_id]
         progress = (
-            (sum(t.progress * t.duration for t in leaves) / weight if weight else 0)
-            if summary
-            else task.progress
-        )
+            index.progress[task_id] / weight if weight else 0
+        ) if summary else task.progress
         status = (
             (
                 "closed"
-                if leaves and all(t.status == "closed" for t in leaves)
+                if index.leaf_count[task_id] and index.closed[task_id]
                 else status_for_progress(progress)
             )
             if summary
             else task.status
         )
-        locked = not self.project.can_move(task_id)
-        baseline = self.project.baselines.get(self.project.active_baseline)
+        locked = task_id in index.locked
+        baseline = project.baselines.get(project.active_baseline)
         saved = baseline.tasks.get(task_id) if baseline is not None else None
         start_delta = (
             (start - saved.start).total_seconds() / 3600 if saved is not None else None
@@ -697,7 +792,7 @@ class Controller(QObject):
             "statusText": self.i18n.statuses.get(status, STATUS_LABELS[status]),
             "priority": task.priority,
             "priorityText": "" if summary else self.i18n.priorities.get(task.priority, PRIORITY_LABELS[task.priority]),
-            "hasChildren": bool(self.project.children(task.id)),
+            "hasChildren": bool(index.children.get(task.id)),
             "kind": task.kind,
             **self.custom_record(task_id),
         }
@@ -1128,7 +1223,9 @@ class Controller(QObject):
         return result
 
     def restore(self, value: dict, *, reset_view: bool = False) -> None:
-        project = Project.from_dict(value)
+        self._install(Project.from_dict(value), reset_view=reset_view)
+
+    def _install(self, project: Project, *, reset_view: bool = False) -> None:
         previous = {
             name: getattr(self, name)
             for name in (
@@ -1216,8 +1313,13 @@ class Controller(QObject):
     def _selection_scope(self) -> set[str]:
         visible = {r["taskId"] for r in self._rows.records if r["rowKind"] == "task"}
         if not self.filterActive:
-            for task_id in list(visible):
-                visible.update(t.id for t in self.project.descendants(task_id))
+            index = children_index(self.project.tasks)
+            pending = list(visible)
+            while pending:
+                for child in index.get(pending.pop(), ()):
+                    if child.id not in visible:
+                        visible.add(child.id)
+                        pending.append(child.id)
         return visible
 
     def _check_members(self, task_id: str) -> set[str]:
@@ -1768,7 +1870,7 @@ class Controller(QObject):
 
     def load_project(self, project: Project, path: Path | None = None) -> None:
         project.validate()
-        self.restore(project.to_dict(), reset_view=True)
+        self._install(deepcopy(project), reset_view=True)
         self._path = path
         if path is not None:
             self.record_last_edited_file(path)
@@ -1968,8 +2070,9 @@ class Controller(QObject):
                     ]
                     + [f.name for f in self.project.custom_fields.values()]
                 )
+                index = self._row_index()
                 for task in self.project.tasks.values():
-                    record = self.record(task.id)
+                    record = self.record(task.id, index)
                     writer.writerow(
                         [
                             task.name,

@@ -624,6 +624,26 @@ def new_id() -> str:
     return uuid4().hex[:12]
 
 
+def children_index(tasks: dict[str, Task]) -> dict[str, list[Task]]:
+    """Tasks grouped by parent, in mapping order, as ``Project.children`` returns them."""
+    index: dict[str, list[Task]] = {}
+    for task in tasks.values():
+        index.setdefault(task.parent, []).append(task)
+    return index
+
+
+def bottom_up_order(tasks: dict[str, Task]) -> list[str]:
+    """Task ids with every child ahead of its parent, for single-pass folds."""
+    depth = {}
+    for task_id, task in tasks.items():
+        level, parent = 0, task.parent
+        while parent:
+            level += 1
+            parent = tasks[parent].parent
+        depth[task_id] = level
+    return sorted(tasks, key=depth.__getitem__, reverse=True)
+
+
 GroupAnchors = dict[str, tuple[datetime, datetime]]
 
 
@@ -880,10 +900,13 @@ class Project:
         return [task for task in self.tasks.values() if task.parent == task_id]
 
     def descendants(self, task_id: str) -> list[Task]:
+        index = children_index(self.tasks)
         result: list[Task] = []
-        for child in self.children(task_id):
-            result.append(child)
-            result.extend(self.descendants(child.id))
+        pending = list(reversed(index.get(task_id, [])))
+        while pending:
+            task = pending.pop()
+            result.append(task)
+            pending.extend(reversed(index.get(task.id, [])))
         return result
 
     def ancestors(self, task_id: str) -> set[str]:
@@ -902,17 +925,35 @@ class Project:
 
     def dependency_members(self, task_id: str) -> set[str]:
         """Terminal tasks, including empty groups, represented by an endpoint."""
-        children = self.children(task_id)
-        if not children:
-            return {task_id}
-        return set().union(*(self.dependency_members(t.id) for t in children))
+        index = children_index(self.tasks)
+        result: set[str] = set()
+        pending = [task_id]
+        while pending:
+            key = pending.pop()
+            children = index.get(key)
+            if children:
+                pending.extend(child.id for child in children)
+            else:
+                result.add(key)
+        return result
+
+    def member_map(self, children: dict[str, list[Task]] | None = None) -> dict[str, set[str]]:
+        """``dependency_members`` for every task, folded bottom-up in one pass."""
+        index = children_index(self.tasks) if children is None else children
+        result: dict[str, set[str]] = {}
+        for task_id in bottom_up_order(self.tasks):
+            kids = index.get(task_id)
+            result[task_id] = (
+                set().union(*(result[kid.id] for kid in kids)) if kids else {task_id}
+            )
+        return result
 
     def can_move(self, task_id: str) -> bool:
-        moving = self.dependency_members(task_id)
+        members = self.member_map()
+        moving = members[task_id]
         return not any(
-            self.dependency_members(d.target) & moving
-            and not self.dependency_members(d.source) <= moving
-            for d in self.dependencies
+            members[link.target] & moving and not members[link.source] <= moving
+            for link in self.dependencies
         )
 
     def span(self, task_id: str) -> tuple[datetime, datetime]:
@@ -923,6 +964,24 @@ class Project:
             return min(a for a, _ in spans), max(b for _, b in spans)
         return task.start, self.calendar.add(task.start, task.duration)
 
+    def spans(
+        self, children: dict[str, list[Task]] | None = None
+    ) -> dict[str, tuple[datetime, datetime]]:
+        """``span`` for every task, folded bottom-up in one pass."""
+        index = children_index(self.tasks) if children is None else children
+        result: dict[str, tuple[datetime, datetime]] = {}
+        for task_id in bottom_up_order(self.tasks):
+            task = self.tasks[task_id]
+            kids = index.get(task_id)
+            if task.kind == "group" and kids:
+                result[task_id] = (
+                    min(result[kid.id][0] for kid in kids),
+                    max(result[kid.id][1] for kid in kids),
+                )
+            else:
+                result[task_id] = (task.start, self.calendar.add(task.start, task.duration))
+        return result
+
     def incoming(self, task_id: str) -> list[Dependency]:
         return [link for link in self.dependencies if link.target == task_id]
 
@@ -930,13 +989,16 @@ class Project:
         return any(d.kind[1] == end for d in self.incoming(task_id))
 
     def topological(self) -> list[str]:
+        return self._topological(self.member_map())
+
+    def _topological(self, members: dict[str, set[str]]) -> list[str]:
         degree = dict.fromkeys(self.tasks, 0)
         outgoing: dict[str, set[str]] = {key: set() for key in self.tasks}
         # Project summary edges onto their members so hierarchy-induced cycles
         # are rejected too (e.g. Group A → Group B → a child of Group A).
         for link in self.dependencies:
-            for source in self.dependency_members(link.source):
-                for target in self.dependency_members(link.target):
+            for source in members[link.source]:
+                for target in members[link.target]:
                     if target not in outgoing[source]:
                         outgoing[source].add(target)
                         degree[target] += 1
@@ -1068,6 +1130,7 @@ class Project:
                 parent = self.tasks[parent].parent
         pairs = set()
         link_ids = set()
+        members = self.member_map()
         for link in self.dependencies:
             if link.id in link_ids:
                 raise ScheduleError("Повторяющийся идентификатор зависимости.")
@@ -1076,24 +1139,21 @@ class Project:
                 raise ScheduleError("Зависимость ссылается на неизвестную задачу.")
             if link.source == link.target or link.kind not in {"FS", "SS", "FF", "SF"}:
                 raise ScheduleError("Некорректный тип или конец зависимости.")
-            if self.dependency_members(link.source) & self.dependency_members(
-                link.target
-            ):
+            if members[link.source] & members[link.target]:
                 raise ScheduleError("Нельзя связать группу с её подзадачей.")
             if (link.source, link.target) in pairs:
                 raise ScheduleError("Эти задачи уже связаны.")
             pairs.add((link.source, link.target))
             if not isinstance(link.lag, int):
                 raise ScheduleError("Лаг задаётся в рабочих минутах.")
-        self.topological()
+        self._topological(members)
         for definition in self.custom_fields.values():
             if definition.kind == "number":
                 self.custom_value("", definition.id)
                 for task in self.tasks.values():
                     if task.kind == "group":
                         self.custom_value(task.id, definition.id)
-        for task_id in self.tasks:
-            self.span(task_id)
+        self.spans()
         # Check every persisted string, including nested metadata, before a UTF-8 save can fail.
         try:
             json.dumps(self.to_dict(), ensure_ascii=False).encode("utf-8")

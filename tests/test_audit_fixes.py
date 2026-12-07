@@ -325,10 +325,10 @@ def test_failed_history_view_does_not_move_history_index(
     before = state(c)
     record = c.record
 
-    def fail_candidate(task_id):
+    def fail_candidate(task_id, index=None):
         if c.project.tasks["a"].name == target:
             raise OverflowError("simulated view failure")
-        return record(task_id)
+        return record(task_id, index)
 
     monkeypatch.setattr(c, "record", fail_candidate)
     with pytest.raises(OverflowError):
