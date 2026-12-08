@@ -15,6 +15,20 @@ Item {
     property var customFields: controller.customFields
     property bool viewportReady: false
     property int hoverRow: -1
+    // Only rows in this window are instantiated; syncVisibleRows keeps it on the viewport.
+    property int firstVisibleRow: 0
+    property int lastVisibleRow: 40
+
+    function syncVisibleRows() {
+        if (!body) return
+        const first = Math.max(0, Math.floor(body.contentY / rowHeight) - 1)
+        const last = Math.ceil((body.contentY + body.height) / rowHeight) + 1
+        if (first !== firstVisibleRow) firstVisibleRow = first
+        if (last !== lastVisibleRow) lastVisibleRow = last
+    }
+
+    Component.onCompleted: syncVisibleRows()
+
     property bool showAssignee: true
     property bool showEffort: true
     property bool showCost: true
@@ -375,6 +389,8 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 10 }
+        onContentYChanged: view.syncVisibleRows()
+        onHeightChanged: view.syncVisibleRows()
 
         Item {
             width: view.gridWidth; height: body.contentHeight; clip: true
@@ -393,7 +409,14 @@ Item {
                         x: 0; y: index * view.rowHeight
                         width: view.gridContentWidth; height: view.rowHeight
                         color: controller.bulkMode ? (marked?appTheme.colors.bulkSelection:appTheme.colors.surface) : rowData.taskId && controller.selectedId === rowData.taskId ? appTheme.colors.selection : view.hoverRow === index ? appTheme.colors.hover : appTheme.colors.surface
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: appTheme.colors.grid }
+                        readonly property bool inView: index >= view.firstVisibleRow && index <= view.lastVisibleRow
+                        Loader {
+                            anchors.fill: parent
+                            active: gridRow.inView || (gridRow.rowData.taskId !== "" && gridRow.rowData.taskId === view.rowDragId)
+                            sourceComponent: Component {
+                                Item {
+                                    anchors.fill: parent
+                                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: appTheme.colors.grid }
                         MouseArea {
                             anchors.fill: parent
                             hoverEnabled: true
@@ -612,6 +635,9 @@ Item {
                                     text: i18n.tr.add_milestone_inline; palette.buttonText: appTheme.colors.link
                                     implicitWidth: contentItem.implicitWidth+8; leftPadding: 4; rightPadding: 4
                                     onClicked: controller.addTask(gridRow.rowData.parentId, "milestone")
+                                }
+                            }
+                        }
                                 }
                             }
                         }
@@ -847,6 +873,11 @@ Item {
                         id: barRow
                         required property var rowData
                         required property int index
+                        readonly property bool inView: index >= view.firstVisibleRow && index <= view.lastVisibleRow
+                        Loader {
+                            active: barRow.inView || (barRow.rowData.taskId !== "" && barRow.rowData.taskId === view.linkSource)
+                            sourceComponent: Component {
+                                Item {
                         Loader {
                             active: barRow.rowData.rowKind === "task"
                             sourceComponent: Component { TaskBar { task: barRow.rowData; rowIndex: barRow.index; workspace: view } }
@@ -885,6 +916,9 @@ Item {
                             height: 5; color: appTheme.colors.muted
                             Rectangle { x:0; y:-3; width:2; height:11; color:parent.color }
                             Rectangle { anchors.right:parent.right; y:-3; width:2; height:11; color:parent.color }
+                        }
+                                }
+                            }
                         }
                     }
                 }
