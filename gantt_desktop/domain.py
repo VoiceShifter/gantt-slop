@@ -681,8 +681,9 @@ class Project:
         ):
             raise ScheduleError("Укажите уникальное название базового плана.")
         key = new_id()
+        spans = self.spans()
         entries = {
-            task.id: BaselineEntry(task.id, task.name, task.kind, *self.span(task.id))
+            task.id: BaselineEntry(task.id, task.name, task.kind, *spans[task.id])
             for task in self.tasks.values()
         }
         snapshot = Baseline(key, name, created, entries)
@@ -1251,7 +1252,7 @@ class Project:
         align_changed: bool = False,
     ) -> None:
         previous = self.group_anchors() if previous is None else previous
-        members = {key: self.dependency_members(key) for key in self.tasks}
+        members = self.member_map()
         affected = set().union(*(members[key] for key in changed))
         while True:
             before = len(affected)

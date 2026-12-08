@@ -1,6 +1,6 @@
 from datetime import date, datetime, time
 
-from conftest import wait_until
+from conftest import settle, wait_until
 from dialog_helpers import click_native, native_dialog, replace_native, required_widget
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
@@ -78,6 +78,7 @@ def test_calendar_button_renames_the_entity_everywhere(gui):
     before = c.project.to_dict()
     key = c.project.tasks["sensor"].resource_ids[0]
     click(window, "workloadToggle")
+    settle(window)
     click(window, "resource-calendar-" + key)
     manager = native_dialog("resourceManager")
     wait_until(manager.isVisible)
@@ -156,6 +157,7 @@ def test_expanded_resource_task_bar_opens_real_task_properties(gui):
     c, window = gui
     key = c.project.tasks["sensor"].resource_ids[0]
     click(window, "workloadToggle")
+    settle(window)
     click(window, "resource-row-" + key)
     wait_until(lambda: item(window, "resource-row-" + key).height() > 30)
     click(window, "workload-task-" + key + "-sensor")

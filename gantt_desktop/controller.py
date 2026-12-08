@@ -554,7 +554,7 @@ class Controller(QObject):
                 parent = project.tasks[parent].parent
         active_filter = self.filterActive
         records = []
-        index = self._row_index(spans)
+        index = self.row_index(spans)
         leaves = [t for t in project.tasks.values() if t.kind != "group"]
         if leaves:
             start = min(spans[t.id][0] for t in leaves)
@@ -608,7 +608,7 @@ class Controller(QObject):
         self.selectionChanged.emit()
         self.bulkChanged.emit()
 
-    def _row_index(
+    def row_index(
         self, spans: dict[str, tuple[datetime, datetime]] | None = None
     ) -> _RowIndex:
         """Fold hierarchy, spans, leaf totals and move locks once for all rows."""
@@ -686,7 +686,7 @@ class Controller(QObject):
 
     def record(self, task_id: str, index: _RowIndex | None = None) -> dict:
         project = self.project
-        index = index if index is not None else self._row_index()
+        index = index if index is not None else self.row_index()
         task = project.tasks[task_id]
         start, end = index.spans[task_id]
         summary = task.kind == "group"
@@ -2070,7 +2070,7 @@ class Controller(QObject):
                     ]
                     + [f.name for f in self.project.custom_fields.values()]
                 )
-                index = self._row_index()
+                index = self.row_index()
                 for task in self.project.tasks.values():
                     record = self.record(task.id, index)
                     writer.writerow(

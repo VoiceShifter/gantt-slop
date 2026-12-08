@@ -120,11 +120,12 @@ class ExportSource:
         def visit(parent: str, level: int, prefix: str) -> None:
             for index, task in enumerate(project.children(parent), 1):
                 outline = f"{prefix}.{index}" if prefix else str(index)
-                row = deepcopy(controller.record(task.id))
-                row.update(level=level, outline=outline, startValue=project.span(task.id)[0], endValue=project.span(task.id)[1])
+                row = deepcopy(controller.record(task.id, row_index))
+                row.update(level=level, outline=outline, startValue=row_index.spans[task.id][0], endValue=row_index.spans[task.id][1])
                 rows.append(row)
                 if task.kind == "group":
                     visit(task.id, level + 1, outline)
+        row_index = controller.row_index()
         visit("", 0, "")
         visible = frozenset(r["taskId"] for r in controller._rows.records if r["rowKind"] == "task")
         columns = {key: {"key": key, "title": title, "width": width} for key, (title, width) in STOCK_COLUMNS.items()}

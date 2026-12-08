@@ -43,6 +43,12 @@ def wait_until(condition, timeout=3):
         QTest.qWait(10)
 
 
+def settle(window, milliseconds=50):
+    """Render a frame so pending QML layouts are polished before geometry is read."""
+    window.requestUpdate()
+    QTest.qWait(milliseconds)
+
+
 @pytest.fixture
 def gui(qapp, tmp_path):
     messages = []
