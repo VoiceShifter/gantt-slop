@@ -369,14 +369,20 @@ Item {
                     width: (daily ? 1 : 7) * view.pixelsPerDay; height: 24
                     color: daily && modelData.weekend ? appTheme.colors.weekend : appTheme.colors.panel
                     border.color: appTheme.colors.border
+                    clip: true
                     Text {
+                        // The week label is wider than a 7-day cell at 11px, so it is drawn at
+                        // the daily size inside the cell and elided instead of spilling out.
+                        width: parent.width - 4
                         anchors.centerIn: parent
                         text: parent.daily ? String(modelData.number).padStart(2,"0") + "\n" + modelData.weekday
-                              : modelData.number + "–" + view.dayRecords[Math.min(modelData.offset + 6, view.dayRecords.length - 1)].number + " (" + modelData.week + i18n.tr.week_unit + ")"
+                              : modelData.number + "–" + view.dayRecords[Math.min(modelData.offset + 6, view.dayRecords.length - 1)].number
+                                + " (" + modelData.week + i18n.tr.week_unit + ")"
                         color: parent.daily && modelData.weekend ? appTheme.colors.link : appTheme.colors.text
-                        font.pixelSize: parent.daily ? 10 : 11
+                        font.pixelSize: 10
                         horizontalAlignment: Text.AlignHCenter
                         lineHeight: 0.9
+                        elide: Text.ElideRight
                     }
                 }
             }
