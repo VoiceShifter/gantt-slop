@@ -45,6 +45,10 @@ Item {
     property bool showEndVariance: false
     property var checkStates: controller.checkStates
     property var checkedIds: controller.checkedIds
+    // Mirrored so per-row bindings do not cross into Python on every hover change.
+    property string selectedId: controller.selectedId
+    property bool bulkMode: controller.bulkMode
+    property var colors: appTheme.colors
     readonly property int rowHeight: 30
     readonly property int headerHeight: 44
     readonly property real sceneWidth: Math.max(width - gridWidth, controller.dayCount * pixelsPerDay)
@@ -221,7 +225,6 @@ Item {
         clampScroll()
         background.requestPaint()
     }
-    onHoverRowChanged: background.requestPaint()
     onWidthChanged: if (viewportReady) Qt.callLater(fitGridViewport)
     onGridWidthChanged: { clampGridScroll(); clampScroll() }
     onGridContentWidthChanged: clampGridScroll()
@@ -404,11 +407,11 @@ Item {
                         required property var rowData
                         required property int index
                         readonly property bool marked: view.checkedIds.indexOf(rowData.taskId)>=0
-                        readonly property real textOpacity: controller.bulkMode && !marked ? 0.45 : rowData.status==="closed" ? 0.55 : 1
+                        readonly property real textOpacity: view.bulkMode && !marked ? 0.45 : rowData.status==="closed" ? 0.55 : 1
                         objectName: "task-row-" + (rowData.taskId || "add")
                         x: 0; y: index * view.rowHeight
                         width: view.gridContentWidth; height: view.rowHeight
-                        color: controller.bulkMode ? (marked?appTheme.colors.bulkSelection:appTheme.colors.surface) : rowData.taskId && controller.selectedId === rowData.taskId ? appTheme.colors.selection : view.hoverRow === index ? appTheme.colors.hover : appTheme.colors.surface
+                        color: view.bulkMode ? (marked?view.colors.bulkSelection:view.colors.surface) : rowData.taskId && view.selectedId === rowData.taskId ? view.colors.selection : view.hoverRow === index ? view.colors.hover : view.colors.surface
                         readonly property bool inView: index >= view.firstVisibleRow && index <= view.lastVisibleRow
                         Loader {
                             anchors.fill: parent
@@ -653,33 +656,51 @@ Item {
                 Canvas {
                     id: background
                     objectName: "chartCanvas"
-                    anchors.fill: parent
+                    // A canvas covering the whole plan re-uploaded its entire texture on every
+                    // repaint, which made scrolling crawl on long plans. Keep it viewport-sized
+                    // and move it with the scroll instead; drawing stays in scene coordinates.
+                    x: Math.floor(view.scrollX / 80) * 80
+                    y: Math.max(0, Math.min(parent.height - height,
+                                            Math.floor((body.contentY - view.rowHeight) / bandStep) * bandStep))
+                    width: Math.min(parent.width, view.timelineViewport + 80)
+                    height: Math.min(parent.height, body.height + 2 * bandStep)
+                    readonly property int bandStep: 8 * view.rowHeight
                     property var paths: []
                     property string hoveredLink: ""
                     onWidthChanged: requestPaint()
                     onHeightChanged: requestPaint()
+                    onXChanged: requestPaint()
+                    onYChanged: requestPaint()
                     onPaint: {
                         const ctx = getContext("2d")
+                        const days = view.dayRecords
+                        const ppd = view.pixelsPerDay
+                        const rows = controller.rowCount
+                        const hovered = view.hoverRow
+                        const rowH = view.rowHeight
+                        const bandTop = y
+                        const bandHeight = height
+                        const firstRow = Math.max(0, Math.floor(bandTop / rowH))
+                        const lastRow = Math.min(rows, Math.ceil((bandTop + bandHeight) / rowH))
                         ctx.clearRect(0,0,width,height)
                         ctx.fillStyle = appTheme.colors.surface; ctx.fillRect(0,0,width,height)
-                        if (view.pixelsPerDay >= 18) {
+                        ctx.save()
+                        ctx.translate(-x, -bandTop)
+
+                        if (ppd >= 18) {
                             ctx.fillStyle = appTheme.colors.weekend
-                            for (let d of view.dayRecords) if (d.weekend) ctx.fillRect(d.offset * view.pixelsPerDay,0,view.pixelsPerDay,height)
-                        }
-                        const selected = controller.selectedId
-                        for (let i = 0; i < controller.rowCount; i++) {
-                            if (i === view.hoverRow) { ctx.fillStyle = appTheme.colors.hover; ctx.fillRect(0,i*view.rowHeight,width,view.rowHeight) }
+                            for (let d of days) if (d.weekend) ctx.fillRect(d.offset * ppd,bandTop,ppd,bandHeight)
                         }
                         ctx.strokeStyle = appTheme.colors.grid; ctx.lineWidth = 1
                         ctx.beginPath()
-                        for (let d of view.dayRecords) {
-                            if (view.pixelsPerDay >= 18 || (view.pixelsPerDay >= 6 && d.monday)) {
-                                const x = Math.round(d.offset * view.pixelsPerDay) + 0.5
-                                ctx.moveTo(x,0); ctx.lineTo(x,height)
+                        for (let d of days) {
+                            if (ppd >= 18 || (ppd >= 6 && d.monday)) {
+                                const dayX = Math.round(d.offset * ppd) + 0.5
+                                ctx.moveTo(dayX,bandTop); ctx.lineTo(dayX,bandTop+bandHeight)
                             }
-                            if (d.today) { ctx.fillStyle = appTheme.colors.accent; ctx.fillRect(d.offset * view.pixelsPerDay,0,1,height) }
+                            if (d.today) { ctx.fillStyle = appTheme.colors.accent; ctx.fillRect(d.offset * ppd,bandTop,1,bandHeight) }
                         }
-                        for (let i=0; i<=controller.rowCount; i++) { ctx.moveTo(0,i*view.rowHeight+0.5); ctx.lineTo(width,i*view.rowHeight+0.5) }
+                        for (let i=firstRow; i<=lastRow; i++) { ctx.moveTo(x,i*rowH+0.5); ctx.lineTo(x+width,i*rowH+0.5) }
                         ctx.stroke()
                         let hitPaths = []
                         const enterTopEnabled = controller.milestoneEnterTop
@@ -732,6 +753,7 @@ Item {
                             const tx = mx + (link.targetMilestone ? (link.targetFinish ? 14 : -14) : link.targetFinish ? Math.max(0, 6 - link.targetSpan * view.pixelsPerDay) : 0)
                             const sy = (link.sourceRow + 0.5) * view.rowHeight + (link.sourceSummary ? 8.5 : 0)
                             const ty = (link.targetRow + 0.5) * view.rowHeight + (link.targetSummary ? 8.5 : 0)
+                            if (Math.max(sy,ty) < bandTop - rowH || Math.min(sy,ty) > bandTop + bandHeight + rowH) continue
                             const stubS = sx + (link.sourceFinish ? 12 : -12), stubT = tx + (link.targetFinish ? 12 : -12)
                             let points
                             let arrowDir = "horizontal"
@@ -804,6 +826,7 @@ Item {
                             ctx.strokeStyle=appTheme.colors.link; ctx.lineWidth=1.5; ctx.setLineDash([5,3])
                             ctx.beginPath(); ctx.moveTo(view.linkStartX,view.linkStartY); ctx.lineTo(view.linkMouseX,view.linkMouseY); ctx.stroke(); ctx.setLineDash([])
                         }
+                        ctx.restore()
                     }
                     function linkAt(x,y) {
                         for (let path of paths) {
@@ -815,8 +838,18 @@ Item {
                         }
                         return null
                     }
-                    MouseArea {
-                        anchors.fill: parent; hoverEnabled: true; preventStealing: true
+                }
+                Rectangle {
+                    objectName: "chartHoverRow"
+                    x: background.x
+                    y: view.hoverRow * view.rowHeight + 1
+                    width: background.width
+                    height: view.rowHeight - 1
+                    visible: view.hoverRow >= 0 && view.hoverRow < controller.rowCount
+                    color: appTheme.colors.hover
+                }
+                MouseArea {
+                    anchors.fill: parent; hoverEnabled: true; preventStealing: true
                         property real downX: 0
                         property real downY: 0
                         property real oldX: 0
@@ -861,7 +894,6 @@ Item {
                         ToolTip.visible: hint.length>0 && containsMouse && !pressed
                         ToolTip.text: hint
                         ToolTip.delay: 500
-                    }
                 }
                 HoverHandler {
                     enabled: !!view.linkSource
