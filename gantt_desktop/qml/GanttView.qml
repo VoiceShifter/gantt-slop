@@ -18,6 +18,9 @@ Item {
     // Only rows in this window are instantiated; syncVisibleRows keeps it on the viewport.
     property int firstVisibleRow: 0
     property int lastVisibleRow: 40
+    // Rows are populated once the window has painted its first frame, so the header,
+    // toolbar and sidebar appear immediately instead of after the whole grid is built.
+    property bool rowsReady: false
 
     function syncVisibleRows() {
         if (!body) return
@@ -233,8 +236,11 @@ Item {
         target: view.Window.window
         function onFrameSwapped() {
             if (!view.viewportReady) { view.viewportReady=true; view.fitGridViewport() }
+            if (!view.rowsReady) view.rowsReady=true
         }
     }
+    // Fallback for runs that never paint a frame (headless checks, screenshot tooling).
+    Timer { interval: 2000; running: !view.rowsReady; onTriggered: view.rowsReady=true }
     Connections {
         target: controller
         function onViewChanged() { view.cancelLink(); view.cancelRowDrag(); view.clampScroll(); background.hoveredLink=""; background.requestPaint() }
@@ -407,7 +413,7 @@ Item {
             Item {
                 x: -view.gridScroll; width: view.gridContentWidth; height: body.contentHeight
                 Repeater {
-                    model: controller.model
+                    model: view.rowsReady ? controller.model : 0
                     delegate: Rectangle {
                         id: gridRow
                         required property var rowData
@@ -906,7 +912,7 @@ Item {
                     onPointChanged: if (view.linkSource) view.updateLink(point.position.x, point.position.y)
                 }
                 Repeater {
-                    model: controller.model
+                    model: view.rowsReady ? controller.model : 0
                     delegate: Item {
                         id: barRow
                         required property var rowData

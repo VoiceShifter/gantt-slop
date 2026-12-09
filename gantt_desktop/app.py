@@ -3,7 +3,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, Qt, QTimer, QUrl
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -77,10 +77,15 @@ def main() -> int:
 
     if args.screenshot:
         captured = False
+        gantt = window.findChild(QObject, "ganttView")
 
         def capture() -> None:
             nonlocal captured
             if captured:
+                return
+            # The grid fills in on the frame after the first swap; wait for its rows
+            # so the screenshot is not a half-built chart.
+            if gantt is not None and not gantt.property("rowsReady"):
                 return
             captured = True
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
