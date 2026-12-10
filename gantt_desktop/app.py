@@ -48,14 +48,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Gantt Desktop — independent Python/Qt task editor")
     parser.add_argument("project", nargs="?", type=Path, help="Open a .gantt.json project")
     parser.add_argument("--screenshot", type=Path, help="Capture the native window after rendering, then exit")
-    parser.add_argument("--size", default="1600x960", help="Initial client size, e.g. 1366x768")
+    parser.add_argument("--size", default=None, help="Windowed client size, e.g. 1366x768; launches full screen when omitted")
     args = parser.parse_args()
-    try:
-        width, height = (int(part) for part in args.size.lower().split("x"))
-        if width < 1000 or height < 650:
-            raise ValueError
-    except ValueError:
-        parser.error("--size must be WIDTHxHEIGHT, at least 1000x650")
+    size = None
+    if args.size:
+        try:
+            width, height = (int(part) for part in args.size.lower().split("x"))
+            if width < 1000 or height < 650:
+                raise ValueError
+        except ValueError:
+            parser.error("--size must be WIDTHxHEIGHT, at least 1000x650")
+        size = (width, height)
     app = QApplication([sys.argv[0]])
     app.setApplicationName("Gantt Desktop")
     app.setOrganizationName("GanttDesktop")
@@ -73,7 +76,10 @@ def main() -> int:
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return 1
-    window.resize(width, height)
+    if size is None:
+        window.showFullScreen()
+    else:
+        window.resize(*size)
 
     if args.screenshot:
         captured = False
