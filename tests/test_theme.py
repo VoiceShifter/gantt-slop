@@ -57,17 +57,22 @@ def test_theme_settings_round_trip_and_noop(qapp, tmp_path):
     assert saved.value("unrelated") == "keep"
 
 
-def test_default_is_consistently_light_even_after_a_dark_application_palette(qapp):
-    AppTheme().setDark(True)
+def test_default_is_consistently_light_even_after_a_dark_application_palette(qapp, tmp_path):
+    # AppTheme() falls back to the real QSettings, so a developer's saved dark theme
+    # would both fail this check and be overwritten by setDark below.
+    dark_settings = QSettings(str(tmp_path / "dark.ini"), QSettings.Format.IniFormat)
+    AppTheme(settings=dark_settings).setDark(True)
     assert qapp.palette().color(QPalette.ColorRole.Window) == QColor(DARK["surface"])
-    theme = AppTheme()
+    fresh_settings = QSettings(str(tmp_path / "fresh.ini"), QSettings.Format.IniFormat)
+    theme = AppTheme(settings=fresh_settings)
     assert not theme.property("dark")
     assert qapp.palette().color(QPalette.ColorRole.Window) == QColor(LIGHT["surface"])
 
 
 @pytest.mark.parametrize("dark", [False, True])
-def test_native_palette_and_qml_tokens_agree(qapp, dark):
-    theme = AppTheme()
+def test_native_palette_and_qml_tokens_agree(qapp, tmp_path, dark):
+    # Isolated settings: setDark persists, and the real config must never be touched.
+    theme = AppTheme(QSettings(str(tmp_path / "theme.ini"), QSettings.Format.IniFormat))
     theme.setDark(dark)
     colors = DARK if dark else LIGHT
     assert LIGHT.keys() == DARK.keys()
