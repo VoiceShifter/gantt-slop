@@ -33,10 +33,10 @@ ApplicationWindow {
     property bool workloadVisible: false
     property real workloadHeight: 230
     readonly property bool editingText: activeFocusItem && activeFocusItem.cursorPosition !== undefined
-    readonly property bool modalBlocked: nativeDialogs.modalOpen || settings.visible || assigneePicker.visible
+    readonly property bool modalBlocked: nativeDialogs.modalOpen || settingsPanel.shows || assigneePanel.visible
     onClosing: function(event) { if (!allowClose) event.accepted = controller.confirmClose() }
 
-    function inspectTask(id) { if (!controller.bulkMode) { controller.select(id); inspector.open() } }
+    function inspectTask(id) { if (!controller.bulkMode) { controller.select(id); inspectorPanel.open() } }
     function selectedParent() { return controller.selected.summary ? controller.selectedId : (controller.selected.parentId || "") }
     function showTaskMenu(id) { if (!controller.bulkMode) { controller.select(id); taskMenu.popup() } }
     function askDelete(id) { if (id) nativeDialogs.confirmDelete(id,false) }
@@ -45,7 +45,7 @@ ApplicationWindow {
     function showResources(id) { gantt.cancelInteractions(); nativeDialogs.showResources(id) }
     function showFields() { gantt.cancelInteractions(); nativeDialogs.showFields(gantt.columnVisibility()) }
     function showAssignments(id) { gantt.cancelInteractions(); controller.select(id); nativeDialogs.showAssignments(id) }
-    function showAssigneePicker(id, anchor) { gantt.cancelInteractions(); controller.select(id); assigneePicker.openTask(id,anchor) }
+    function showAssigneePicker(id, anchor) { gantt.cancelInteractions(); controller.select(id); assigneePanel.openTask(id,anchor) }
     function saveProject() { contentItem.forceActiveFocus(); controller.save() }
     function showExport() {
         contentItem.forceActiveFocus(); gantt.cancelInteractions()
@@ -55,14 +55,14 @@ ApplicationWindow {
     Connections {
         target: controller
         function onToast(message) { notification.text=message; notice.visible=true; toastTimer.restart() }
-        function onInspectRequested() { inspector.open(); controller.focusTask(controller.selectedId) }
-        function onProjectLoaded() { inspector.close(); search.text=""; gantt.scrollX=0; gantt.hiddenCustomFields=[] }
+        function onInspectRequested() { inspectorPanel.open(); controller.focusTask(controller.selectedId) }
+        function onProjectLoaded() { inspectorPanel.close(); search.text=""; gantt.scrollX=0; gantt.hiddenCustomFields=[] }
         function onFilterChanged() { search.text=controller.filterQuery }
         function onBulkChanged() {
             if (controller.bulkMode) {
-                inspector.close()
-                if (!bulkEditor.visible) bulkEditor.open()
-            } else if (bulkEditor.visible) bulkEditor.close()
+                inspectorPanel.close()
+                if (!bulkPanel.shows) bulkPanel.open()
+            } else if (bulkPanel.shows) bulkPanel.close()
         }
     }
     Connections {
@@ -78,8 +78,8 @@ ApplicationWindow {
     Shortcut { sequence: "Delete"; enabled:!window.modalBlocked && !window.editingText && !controller.bulkMode && !!controller.selectedId; onActivated: window.askDelete(controller.selectedId) }
     Shortcut { sequence: "Delete"; enabled:!window.modalBlocked && !window.editingText && controller.bulkMode && controller.bulkDeleteCount>0; onActivated: window.askBulkDelete() }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled:!window.modalBlocked && controller.bulkMode && !window.editingText; onActivated: controller.setAllChecked(true) }
-    Shortcut { sequence: "Escape"; enabled:!window.modalBlocked; onActivated: { gantt.cancelInteractions(); if (controller.bulkMode) controller.setBulkMode(false); if (inspector.opened) inspector.close(); contentItem.forceActiveFocus() } }
-    Shortcut { sequence: "Return"; enabled:!window.modalBlocked && !controller.bulkMode && !window.editingText && !!controller.selectedId && !inspector.opened; onActivated: window.inspectTask(controller.selectedId) }
+    Shortcut { sequence: "Escape"; enabled:!window.modalBlocked; onActivated: { gantt.cancelInteractions(); if (controller.bulkMode) controller.setBulkMode(false); if (inspectorPanel.opened) inspectorPanel.close(); contentItem.forceActiveFocus() } }
+    Shortcut { sequence: "Return"; enabled:!window.modalBlocked && !controller.bulkMode && !window.editingText && !!controller.selectedId && !inspectorPanel.opened; onActivated: window.inspectTask(controller.selectedId) }
     Shortcut { sequence: "Ctrl+F"; enabled:!window.modalBlocked; onActivated: { search.forceActiveFocus(); search.selectAll() } }
     Shortcut { objectName: "quitShortcut"; sequences: ["Ctrl+Q", "Ctrl+й", "Ctrl+Й"]; enabled: !window.modalBlocked; onActivated: window.close(); onActivatedAmbiguously: window.close() }
 
@@ -134,27 +134,62 @@ ApplicationWindow {
         MenuItem { text: window.sidebarVisible ? i18n.tr.menu_hide_sidebar : i18n.tr.menu_show_sidebar; onTriggered:window.sidebarVisible=!window.sidebarVisible }
         MenuItem { text: i18n.tr.menu_reset_columns; onTriggered:gantt.resetColumnWidths() }
     }
-    Settings { id: settings; parent: Overlay.overlay }
-    AssigneePicker {
-        id: assigneePicker
+    // The overlay drawers are hidden until opened, so they are built after the window has
+    // painted its first frame instead of inside engine.load().
+    property bool panelsReady: false
+    Connections { target: window; function onFrameSwapped() { if (!window.panelsReady) window.panelsReady = true } }
+    Timer { interval: 2000; running: !window.panelsReady; onTriggered: window.panelsReady = true }
+
+    Loader {
+        id: settingsPanel
         parent: Overlay.overlay
-        onBulkChosen: function(ids) { bulkEditor.draftResourceIds=ids }
+        active: window.panelsReady
+        sourceComponent: Component { Settings { parent: Overlay.overlay } }
+        readonly property bool shows: item !== null && item.visible
+        function open() { if (item) item.open() }
+    }
+    // Kept eager: a Popup behind a Loader does not route clicks to its own contents.
+    AssigneePicker {
+        id: assigneePanel
+        parent: Overlay.overlay
+        onBulkChosen: function(ids) { bulkPanel.draftResourceIds=ids }
         onCreateRequested: function(name) { nativeDialogs.showNewResource(name) }
         onAdvancedRequested: function(id,ids) { nativeDialogs.showAssignments(id,ids) }
     }
-    BulkEditor {
-        id: bulkEditor
+    Loader {
+        id: bulkPanel
         parent: Overlay.overlay
-        onDeleteRequested: window.askBulkDelete()
-        onAssigneePickerRequested: function(ids,anchor) { gantt.cancelInteractions(); assigneePicker.openBulk(ids,anchor) }
+        active: window.panelsReady
+        sourceComponent: Component {
+            BulkEditor {
+                parent: Overlay.overlay
+                onDeleteRequested: window.askBulkDelete()
+                onAssigneePickerRequested: function(ids,anchor) { gantt.cancelInteractions(); assigneePanel.openBulk(ids,anchor) }
+            }
+        }
+        property var draftResourceIds: []
+        onDraftResourceIdsChanged: if (item) item.draftResourceIds = draftResourceIds
+        onLoaded: if (item) item.draftResourceIds = draftResourceIds
+        readonly property bool shows: item !== null && item.visible
+        function open() { if (item) item.open() }
+        function close() { if (item) item.close() }
     }
-    TaskInspector {
-        id: inspector
+    Loader {
+        id: inspectorPanel
         parent: Overlay.overlay
-        onDependencyRequested: function(source,target,kind,id) { window.showDependency(source,target,kind,id) }
-        onDeleteRequested: function(id) { window.askDelete(id) }
-        onAssignmentRequested: function(id) { window.showAssignments(id) }
-        onAssigneePickerRequested: function(id,anchor) { window.showAssigneePicker(id,anchor) }
+        active: window.panelsReady
+        sourceComponent: Component {
+            TaskInspector {
+                parent: Overlay.overlay
+                onDependencyRequested: function(source,target,kind,id) { window.showDependency(source,target,kind,id) }
+                onDeleteRequested: function(id) { window.askDelete(id) }
+                onAssignmentRequested: function(id) { window.showAssignments(id) }
+                onAssigneePickerRequested: function(id,anchor) { window.showAssigneePicker(id,anchor) }
+            }
+        }
+        readonly property bool opened: item !== null && item.opened
+        function open() { if (item) item.open() }
+        function close() { if (item) item.close() }
     }
 
     RowLayout {
@@ -183,7 +218,7 @@ ApplicationWindow {
                 Rectangle {
                     Layout.fillWidth:true; height:32; color:appTheme.colors.selection; radius:3
                     Label { x:14; anchors.verticalCenter:parent.verticalCenter; text:i18n.tr.current_project; color:appTheme.colors.text; font.bold:true }
-                    MouseArea { anchors.fill:parent; onClicked:{inspector.close();gantt.centerDay(7)} }
+                    MouseArea { anchors.fill:parent; onClicked:{inspectorPanel.close();gantt.centerDay(7)} }
                 }
                 ActionButton { text:i18n.tr.open_project_btn; Layout.fillWidth:true; onClicked:controller.openProject() }
                 ActionButton { text:i18n.tr.save_project_btn; Layout.fillWidth:true; onClicked:window.saveProject() }
@@ -214,7 +249,7 @@ ApplicationWindow {
                     ActionButton { objectName:"baselinesButton"; text:window.width>=1200?i18n.tr.baselines_btn:"▱"; hint:i18n.tr.baselines_hint; checked:!!controller.baselineName; onClicked:{window.contentItem.forceActiveFocus();gantt.cancelInteractions();nativeDialogs.showBaselines()} }
                     Item { Layout.fillWidth:true }
                     Text { visible:window.width>=1200; text:i18n.tr.local_project; color:appTheme.colors.muted; font.pixelSize:12 }
-                    ActionButton { objectName:"settingsButton"; text:i18n.tr.settings_btn; hint:i18n.tr.settings_hint; onClicked:{gantt.cancelInteractions();settings.open()} }
+                    ActionButton { objectName:"settingsButton"; text:i18n.tr.settings_btn; hint:i18n.tr.settings_hint; onClicked:{gantt.cancelInteractions();settingsPanel.open()} }
                     ActionButton { text:i18n.tr.save_btn; hint:i18n.tr.save_hint; onClicked:window.saveProject() }
                 }
             }
